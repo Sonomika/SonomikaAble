@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>SonomikaAble</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #090c11;
+      color: #e7edf6;
+      font: 15px system-ui;
+    }
+    main {
+      max-width: 700px;
+      margin: 9vh auto;
+      padding: 24px;
+    }
+    header,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header {
+      justify-content: space-between;
+      margin-bottom: 48px;
+    }
+    strong {
+      font-size: 20px;
+      letter-spacing: -0.7px;
+    }
+    small,
+    label {
+      font: 12px monospace;
+      letter-spacing: 1px;
+      color: #89dace;
+    }
+    h1 {
+      font-size: clamp(28px, 6vw, 44px);
+      font-weight: 480;
+      letter-spacing: -1.4px;
+      margin: 10px 0;
+      overflow-wrap: anywhere;
+    }
+    p {
+      color: #a2afbe;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+    section {
+      border: 1px solid #2d3440;
+      border-radius: 18px;
+      padding: 24px;
+      background: #11161e;
+      margin: 30px 0;
+    }
+    select,
+    input,
+    button,
+    a {
+      font: inherit;
+      border-radius: 9px;
+      border: 1px solid #3a4453;
+      color: inherit;
+      background: #121a25;
+      padding: 12px 16px;
+    }
+    select,
+    input {
+      width: 100%;
+      margin: 12px 0;
+    }
+    button,
+    a {
+      cursor: pointer;
+    }
+    button:hover,
+    a:hover {
+      border-color: #89dace;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    a {
+      text-decoration: none;
+    }
+    nav {
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    #save {
+      background: #97eed7;
+      color: #101a18;
+      font-weight: 600;
+    }
+    #note {
+      color: #ffd496;
+    }
+    #state {
+      letter-spacing: 0;
+    }
+    svg {
+      width: 100%;
+      height: 88px;
+      margin-bottom: 18px;
+    }
+  </style>
+  <main>
+    <header>
+      <strong>SonomikaAble</strong><small id="state">Connecting…</small>
+    </header>
+    <small>CURRENT LIVE SET</small>
+    <h1 id="title">Waiting for Live</h1>
+    <p id="path">Enable AbletonJS in Live’s Control Surfaces.</p>
+    <section>
+      <svg
+        viewBox="0 0 400 86"
+        fill="none"
+        stroke-width="1.3"
+        aria-hidden="true"
+      >
+        <circle cx="57" cy="40" r="32" stroke="#ff9964" />
+        <circle cx="153" cy="54" r="22" stroke="#72f2d7" />
+        <circle cx="242" cy="31" r="25" stroke="#b7a0ff" />
+        <circle cx="341" cy="46" r="34" stroke="#ffda99" />
+      </svg>
+      <label for="kind">OPEN WHEN THIS SET LOADS</label>
+      <select id="kind">
+        <option value="four">Four Bodies · built in</option>
+        <option value="url">Custom browser URL</option>
+      </select>
+      <input
+        type="url"
+        aria-label="Visual URL"
+        id="address"
+        placeholder="https://… or http://localhost:…"
+        hidden
+      />
+      <nav>
+        <button id="save" disabled>Link visual</button
+        ><button id="open" disabled>Open now</button
+        ><button id="remove" disabled>Unlink</button>
+      </nav>
+      <p id="note" role="status"></p>
+    </section>
+    <p>
+      Keep the bridge running while you use Live. Each saved Set can open one
+      visual. Only link URLs you trust.
+    </p>
+    <a href="/four" target="_blank" rel="noopener">Preview Four Bodies ↗</a>
+  </main>
+  <script>
+    const $ = (x) => document.getElementById(x);
+    let last,
+      current,
+      busy = false;
+    $("kind").onchange = () => {
+      $("address").hidden = $("kind").value === "four";
+    };
+    function render(s) {
+      current = s;
+      $("state").textContent =
+        s.file === undefined
+          ? "Disconnected"
+          : !s.tempo
+            ? "Connecting…"
+            : s.tempo + " BPM · " + (s.playing ? "Playing" : "Stopped");
+      $("title").textContent =
+        s.file?.split(/[\\/]/).pop() ||
+        (s.file === "" ? "Unsaved Set" : "Waiting for Live");
+      $("path").textContent =
+        s.file ||
+        (s.file === ""
+          ? "Save this Set in Ableton before linking it."
+          : "Enable AbletonJS under Control Surfaces in Live.");
+      if (last !== s.file) {
+        last = s.file;
+        $("kind").value = s.linked && s.linked !== "four" ? "url" : "four";
+        $("address").value = $("kind").value === "url" ? s.linked : "";
+        $("kind").onchange();
+        $("note").textContent = s.error || (s.linked ? "Visual linked" : "");
+      }
+      $("save").disabled = !s.file || busy;
+      $("open").disabled = $("remove").disabled = !s.linked || busy;
+    }
+    async function poll() {
+      try {
+        const s = await (await fetch("/state")).json();
+        if (!busy) render(s);
+      } catch {
+        render({});
+      }
+      setTimeout(poll, 800);
+    }
+    for (const action of ["open", "remove", "save"])
+      $(action).onclick = async () => {
+        busy = true;
+        render(current);
+        try {
+          const target =
+            $("kind").value === "four" ? "four" : $("address").value.trim();
+          const res = await fetch("/link", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, file: current.file, target }),
+          });
+          const value = await res.json();
+          if (!res.ok) throw Error(value.error);
+          current = value;
+          last = null;
+          render(value);
+          $("note").textContent = {
+            open: "Visual opened.",
+            save: "Linked. Reopen the Set to launch automatically.",
+            remove: "Link removed.",
+          }[action];
+        } catch (e) {
+          $("note").textContent = e.message;
+        } finally {
+          busy = false;
+          render(current);
+        }
+      };
+    poll();
+  </script>
+</html>

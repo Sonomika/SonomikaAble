@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Four Bodies</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #03060b;
+      color: #eef5f8;
+      font: 12px system-ui;
+      overflow: hidden;
+    }
+    canvas {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+    }
+    header,
+    footer {
+      position: fixed;
+      left: 4%;
+      right: 4%;
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      transition: opacity 0.4s;
+    }
+    header {
+      top: 6%;
+    }
+    footer {
+      bottom: 6%;
+    }
+    strong {
+      font-size: 18px;
+      font-weight: 490;
+      letter-spacing: 0.02em;
+    }
+    span,
+    button {
+      font: 11px monospace;
+      letter-spacing: 0.09em;
+    }
+    #status {
+      margin-left: auto;
+      color: #8ee0cb;
+    }
+    button {
+      border: 1px solid #34404c;
+      border-radius: 20px;
+      background: #09101b;
+      color: white;
+      padding: 9px 14px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #23303b;
+    }
+    #rail {
+      flex: 1;
+      height: 2px;
+      background: #2b3340;
+    }
+    #fill {
+      height: 100%;
+      background: #bde7dc;
+      width: 0%;
+    }
+    body.hide :is(header, footer) {
+      opacity: 0;
+      pointer-events: none;
+    }
+    body.hide {
+      cursor: none;
+    }
+
+    #play {
+      width: 95px;
+      background: #a2efdb;
+      color: #081b1a;
+      font-weight: bold;
+      border: 0;
+      padding: 12px;
+      flex-shrink: 0;
+    }
+    #play:disabled {
+      opacity: 0.52;
+    }
+    #seek {
+      flex: 1;
+      min-width: 45px;
+      height: 36px;
+      appearance: none;
+      cursor: pointer;
+      background: transparent;
+      touch-action: none;
+    }
+    #seek::-webkit-slider-runnable-track {
+      height: 4px;
+      background: linear-gradient(to right, #a2efdb var(--p), #334052 var(--p));
+      border-radius: 3px;
+    }
+    #seek::-webkit-slider-thumb {
+      appearance: none;
+      background: #cffff4;
+      width: 14px;
+      height: 14px;
+      margin-top: -5px;
+      border-radius: 100%;
+      box-shadow: 0 0 12px #7eeedb88;
+    }
+    #seek::-moz-range-progress {
+      background: #a2efdb;
+    }
+    #seek::-moz-range-track {
+      background: #334052;
+    }
+    #clock {
+      white-space: nowrap;
+    }
+    #stage {
+      color: #8da3ae;
+    }
+    @media (max-width: 840px) {
+      #stage,
+      #tempo {
+        display: none;
+      }
+      header,
+      footer {
+        gap: 10px;
+      }
+      #play {
+        width: 72px;
+      }
+    }
+    @media (max-width: 610px) {
+      #pos,
+      #mode {
+        display: none;
+      }
+      strong {
+        font-size: 14px;
+      }
+      #status,
+      #clock {
+        font-size: 9px;
+      }
+    }
+  </style>
+  <canvas></canvas>
+  <header>
+    <strong>Four Bodies</strong><span id="tempo"></span
+    ><span id="status">CONNECTING</span><button id="mode">Preview motion</button
+    ><button id="screen">Fullscreen</button>
+  </header>
+  <footer>
+    <button id="play" disabled>▶ Play</button><span id="clock"></span
+    ><input
+      id="seek"
+      aria-label="Arrangement position"
+      type="range"
+      min="0"
+      max="448"
+      step="0.01"
+      value="0"
+    /><span id="pos"></span><span id="stage"></span>
+  </footer>
+  <script type="module">
+    const score = await (await fetch("/score.json")).json(),
+      el = (id) => document.getElementById(id),
+      c = document.querySelector("canvas"),
+      ctx = c.getContext("2d"),
+      { sin, cos, PI } = Math;
+    let live = {},
+      b = 0,
+      last = performance.now(),
+      preview = false,
+      at = 0,
+      hideTimer;
+    let drag = false,
+      busy = false,
+      gen = 0,
+      problem = "",
+      until = 0,
+      localPlay = false;
+    const seek = el("seek"),
+      play = el("play");
+    const fmt = (seconds) =>
+      Math.floor(seconds / 60) +
+      ":" +
+      String(Math.floor(seconds % 60)).padStart(2, "0");
+    async function send(action) {
+      if (busy) return;
+      if (preview) {
+        if (action != "seek") localPlay = !localPlay;
+        return;
+      }
+      if (!live.tempo) return;
+      busy = true;
+      gen++;
+      try {
+        const response = await fetch("/transport", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, beat: b }),
+        });
+        if (!response.ok)
+          throw Error(
+            response.status === 409
+              ? "RECORDING ACTIVE"
+              : "TRANSPORT UNAVAILABLE",
+          );
+        live = await response.json();
+        at = performance.now();
+        b = live.beat;
+        problem = "";
+      } catch (e) {
+        problem = e.message;
+        until = performance.now() + 3000;
+      } finally {
+        busy = false;
+        gen++;
+      }
+    }
+    play.onclick = () => send(live.playing ? "pause" : "play");
+    seek.onpointerdown = (e) => {
+      drag = true;
+      seek.setPointerCapture(e.pointerId);
+    };
+    seek.oninput = () => {
+      b = +seek.value;
+    };
+    seek.onchange = () => {
+      drag = false;
+      b = +seek.value;
+      send("seek");
+    };
+    seek.onpointerup = () => {
+      drag = false;
+    };
+    seek.onpointercancel = () => {
+      drag = false;
+    };
+    async function poll() {
+      let id = gen;
+      try {
+        let r = await fetch("/state"),
+          v = await r.json();
+        if (id === gen && !busy) {
+          live = v;
+          at = performance.now();
+        }
+      } catch {
+        if (id === gen && !busy) live = {};
+      }
+      setTimeout(poll, 125);
+    }
+    if (location.protocol != "file:") poll();
+    el("mode").onclick = () => {
+      preview = !preview;
+      localPlay = preview;
+      el("mode").textContent = preview ? "Follow Live" : "Preview motion";
+    };
+    el("screen").onclick = () =>
+      document.fullscreenElement
+        ? document.exitFullscreen()
+        : document.documentElement.requestFullscreen();
+    function reveal() {
+      document.body.classList.remove("hide");
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (document.fullscreenElement && !drag)
+          document.body.classList.add("hide");
+      }, 3000);
+    }
+    window.onpointermove = window.onfullscreenchange = reveal;
+    window.onkeydown = (e) => {
+      if (e.code === "Space" && e.target.tagName !== "BUTTON") {
+        e.preventDefault();
+        if (!e.repeat) play.click();
+      }
+      if (e.key === "h") document.body.classList.toggle("hide");
+    };
+    let dust = Array.from({ length: 1450 }, () => [
+      Math.random() * 1280,
+      Math.random() * 720,
+      0.04 + Math.random() * 0.17,
+    ]);
+    function frame(now) {
+      let dt = Math.min(0.09, (now - last) / 1000);
+      last = now;
+      if (busy || drag) {
+      } else if (preview) {
+        if (localPlay) b = (b + (dt * 170) / 60) % 448;
+      } else if (live.tempo) {
+        let v = live.playing ? live.tempo / 60 : 0,
+          target = live.beat + v * Math.min(0.65, live.age + (now - at) / 1000);
+        b += v * dt;
+        b += (!v || Math.abs(target - b) > 0.45 ? 1 : 0.13) * (target - b);
+        b = Math.min(448, b);
+      }
+      el("status").textContent =
+        now < until
+          ? problem
+          : preview
+            ? "VISUAL PREVIEW"
+            : live.tempo
+              ? live.playing
+                ? "● LIVE"
+                : "LIVE / STOPPED"
+              : "OFFLINE";
+      el("tempo").textContent = (live.tempo || 170) + " BPM";
+      el("pos").textContent =
+        "BAR " + Math.min(112, Math.floor(b / 4) + 1) + " / 112";
+      play.disabled = busy || (!preview && !live.tempo);
+      seek.disabled = play.disabled;
+      play.textContent = (preview ? localPlay : live.playing)
+        ? "Ⅱ Pause"
+        : "▶ Play";
+      if (!drag) seek.value = b;
+      seek.style.setProperty("--p", b / 4.48 + "%");
+      el("clock").textContent =
+        fmt((b * 60) / (live.tempo || 170)) +
+        " / " +
+        fmt((448 * 60) / (live.tempo || 170));
+      el("stage").textContent =
+        b < 12
+          ? "I   BIRTH"
+          : b < 60
+            ? "II   DISCOVERY"
+            : b < 81
+              ? "III   SYNCHRONISATION"
+              : b < 384
+                ? "IV   INTELLIGENCE"
+                : "V   DISSOLUTION";
+      let dpi = Math.min(2, devicePixelRatio),
+        w = Math.round(innerWidth * dpi),
+        h = Math.round(innerHeight * dpi);
+      if (c.width != w || c.height != h) {
+        c.width = w;
+        c.height = h;
+      }
+      let scale = Math.min(w / 1280, h / 720);
+      ctx.setTransform(
+        scale,
+        0,
+        0,
+        scale,
+        (w - 1280 * scale) / 2,
+        (h - 720 * scale) / 2,
+      );
+      ctx.fillStyle = "#03060b";
+      ctx.fillRect(-3000, -3000, 8000, 8000);
+      ctx.fillStyle = "#bce4ff";
+      for (let [x, y, a] of dust) {
+        ctx.globalAlpha = a;
+        ctx.fillRect(x, y, 1.1, 1.1);
+      }
+      let t = (b * 60) / 170,
+        age = Math.min(b, 448 - b),
+        power = Math.min(1, Math.max(0, (age - 60) / 22));
+      for (let k = 0; k < 4; k++) {
+        let s = score[k],
+          fm = s.fm[Math.min(1791, Math.floor(b * 4))],
+          v = live.fm?.[k];
+        if (!preview && v && Math.abs(v[1] - b) < 4)
+          fm = 0.65 * fm + 0.35 * v[0];
+        let m = Math.min(1, fm / [0.31, 0.83, 0.93, 0.49][k]),
+          n = s.notes.findLast((n) => n.start_time <= b) || s.notes[0],
+          hit =
+            (power *
+              Math.exp(-(b - n.start_time) * [4.6, 6, 9, 2.1][k]) *
+              n.velocity) /
+            112;
+        let a = k * 1.69 + t * (0.32 - 0.029 * k),
+          cx = [242, 501, 788, 1033][k] + 52 * cos(a) + 14 * sin(a * 2.7),
+          cy =
+            352 +
+            103 * sin(a * 1.17) +
+            37 * cos(1.3 * a) +
+            [13, -18, 28, -18][k],
+          rad =
+            [103, 84, 74, 96][k] *
+            (1 + 0.05 * sin(a * 2.2) + hit * [0.33, 0.19, 0.13, 0.18][k]);
+        ctx.strokeStyle = ctx.shadowColor = [
+          "#ff9964",
+          "#72f2d7",
+          "#b7a0ff",
+          "#ffda99",
+        ][k];
+        for (let j = 10; j >= 0; j--) {
+          let r = j / 10;
+          ctx.beginPath();
+          for (let i = 0; i < 420; i++) {
+            let q = (i * PI) / 210;
+            let wave =
+              [
+                0.15 * cos(3 * (q + a)) + 0.09 * sin(5 * q - 2 * a),
+                0.13 * cos(6 * q - a) + 0.096 * sin(9 * q + 3 * a),
+                0.09 * cos(11 * q + a) + 0.091 * sin(23 * q - 3 * a),
+                0.18 * sin(2 * q - a) + 0.116 * cos(4 * q + 2 * a),
+              ][k] +
+              hit * 0.107 * sin([7, 18, 63, 5][k] * q + a);
+            let rho =
+              rad *
+              (1 -
+                r * (0.035 + 0.17 * m) +
+                m * wave * (1 - r * 1.55) +
+                0.038 * m * sin(3 * q + r * 4 + a));
+            ctx.lineTo(cx + rho * cos(q), cy + rho * sin(q));
+          }
+          ctx.closePath();
+          ctx.globalAlpha = j ? 0.32 - 0.19 * r : 0.98;
+          ctx.shadowBlur = j ? 0 : 14;
+          ctx.lineWidth = j ? 0.82 : 1.8;
+          ctx.stroke();
+        }
+        ctx.shadowBlur = 0;
+        if (hit > 0.18) {
+          ctx.globalAlpha = hit * 0.47;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad * (1.55 - 0.4 * hit), 0, 2 * PI);
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</html>

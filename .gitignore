@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.env
+*.local.json
+.DS_Store
+*.tgz
+.staging/
