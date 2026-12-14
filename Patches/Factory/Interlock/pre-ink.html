@@ -1,0 +1,582 @@
+<style>
+#film,#cuts{min-width:59px}
+#flow{display:flex;align-items:center;white-space:nowrap;gap:10px;border-left:1px solid #444;padding-left:18px;margin-left:12px}
+#speed{position:static;width:clamp(82px,10vw,155px);height:28px;background:linear-gradient(to right,#fff var(--fill),#444 var(--fill)) center/100% 2px no-repeat}
+#speed::-webkit-slider-thumb{height:14px;width:5px}
+#rate{width:5ch;letter-spacing:0;text-align:right;padding:5px 0}
+#rate:hover{text-decoration:underline}
+
+@media(max-width:640px){#film,#cuts{min-width:45px}#flow{gap:6px;padding-left:8px;margin-left:2px}#speed{width:72px}}
+@media(max-width:510px){#flow{flex:1}#speed{flex:1;min-width:24px;width:0}}
+@media(max-width:370px){#flow label{font-size:0}#flow label:after{content:'SPEED';font-size:10px}}
+</style>
+<button id="objectMode" aria-pressed="false" title="Toggle 3D ink cloud (D)">3D</button><button id="film" title="Film texture (G)">FILM</button><button id="cuts" title="Toggle beat-synced close-ups (C)">CUTS</button>
+<div id="flow"><label for="speed">LIQUID SPEED</label><input id="speed" type="range" min="0.25" max="2" step="0.05" value="1"><button id="rate" title="Reset liquid speed" aria-label="Reset liquid speed to 1×">1.00×</button></div>
+<script>
+const speed=$('#speed'),rate=$('#rate')
+let flowBeat=null,flowPosition=null,cloudAngle=0
+function setSpeed(value,save=false){
+ speed.value=value??1
+ rate.textContent=(+speed.value).toFixed(2)+'×'
+ speed.setAttribute('aria-valuetext',rate.textContent)
+ speed.style.setProperty('--fill',100*(speed.value-speed.min)/(speed.max-speed.min)+'%')
+ if(save)localStorage.setItem('interlock-speed',speed.value)
+}
+setSpeed(localStorage.getItem('interlock-speed'))
+speed.oninput=()=>setSpeed(speed.value,true)
+rate.onclick=()=>setSpeed(1,true)
+addEventListener('storage',e=>{if(e.key==='interlock-speed')setSpeed(e.newValue)})
+function resetPatch(){lastShot=-2}
+function snapshotPatch(){
+ return {flowBeat,flowPosition,cloudAngle,water:ink?.snapshot?.(),midi:s.midi,modular:s.modular,levels:L.slice(),pressure:pressure.slice(),accents:accents.slice(),flashes:flashes.slice(),brightness:brightness.slice(),lastMeter:lastMeter.slice(),traces:traces.map(t=>t.slice()),sampled}
+}
+function restorePatch(initial){
+  lastShot=-2
+  flowBeat=initial.flowBeat;flowPosition=initial.flowPosition;cloudAngle=initial.cloudAngle
+  ink?.restore?.(initial.water)
+  L.splice(0,6,...initial.levels);pressure.splice(0,6,...initial.pressure)
+  accents.set(initial.accents)
+  flashes.set(initial.flashes)
+  brightness.set(initial.brightness)
+  lastMeter.set(initial.lastMeter)
+  traces.splice(0,6,...initial.traces);sampled=initial.sampled
+}
+function samplePatch(){
+ const data={source:{...s,midi:initial.midi,modular:initial.modular}}
+ return {data,objectMode,speed:+speed.value,film:film.textContent==='FILM',wide:cuts.textContent==='WIDE'}
+}
+const modeButton=$('#objectMode')
+let objectMode=false
+function setObjectMode(on){
+ objectMode=on
+ modeButton.setAttribute('aria-pressed',String(on))
+}
+setObjectMode(localStorage.getItem('interlock-dimension')==='3d')
+modeButton.onclick=()=>{
+ setObjectMode(!objectMode)
+ localStorage.setItem('interlock-dimension',objectMode?'3d':'2d')
+}
+addEventListener('storage',e=>{if(e.key==='interlock-dimension')setObjectMode(e.newValue==='3d')})
+const cuts=$('#cuts')
+function camera(enabled){
+ cuts.setAttribute('aria-pressed',String(enabled))
+ cuts.textContent=enabled?'CUTS':'WIDE'
+}
+camera(localStorage.getItem('interlock-camera')!=='wide')
+cuts.onclick=()=>{
+ const enabled=cuts.textContent==='WIDE'
+ camera(enabled)
+ localStorage.setItem('interlock-camera',enabled?'cuts':'wide')
+}
+addEventListener('storage',e=>{if(e.key==='interlock-camera')camera(e.newValue!=='wide')})
+// Kick-only camera cues in Live beats, shared by playback and export.
+const kickCuts=[[4,8],[32,36]]
+function shotAt(b,run,kickInput){
+ if(!run||!(kickInput>.005)||(renderSettings?.wide??(cuts.textContent==='WIDE')))return [-1,0]
+ for(const [start,end] of kickCuts){
+  if(b>=start&&b<end)return [2,(b-start)/(end-start)]
+ }
+ return [-1,0]
+}
+onkeydown=e=>{
+ if(e.key==='Escape')showSync(false)
+ if(e.code==='Space'&&(e.target===syncToggle||syncPanel.contains(e.target)))return
+ if(!e.repeat&&e.key.toLowerCase()==='c')cuts.click()
+ if(e.repeat)return
+ if(e.key.toLowerCase()==='d')modeButton.click()
+ if(e.key==='Escape'&&!document.fullscreenElement&&!output)clean(false)
+ if(e.key.toLowerCase()==='f')project()
+ if(e.key.toLowerCase()==='h'&&!output&&!document.fullscreenElement)document.body.classList.toggle('hide')
+ if(e.code==='Space'&&!output&&e.target!==rate){e.preventDefault();play.click()}
+}
+const {sin,cos,PI,max,min,exp}=Math,T=2*PI,L=[0,0,0,0,0,0]
+let prev=0
+
+// Each drum uses its own Live meter, with contrast for the peak-held signal.
+const floors=[.47,.55,.60,.35,0,.51],tops=[.80,.82,.80,.73,.65,.81]
+const pressure=Array(6).fill(0)
+let phase=null
+const film=$('#film')
+function stock(enabled){film.setAttribute('aria-pressed',String(enabled));film.textContent=enabled?'FILM':'CLEAN'}
+stock(localStorage.getItem('interlock-stock')!=='clean')
+film.onclick=()=>{
+ stock(film.textContent!=='FILM')
+ localStorage.setItem('interlock-stock',film.textContent.toLowerCase())
+}
+addEventListener('storage',e=>{if(e.key==='interlock-stock')stock(e.newValue!=='clean')})
+addEventListener('keydown',e=>{if(!e.repeat&&e.key.toLowerCase()==='g')film.click()})
+function layer(size){
+ const el=document.createElement('canvas')
+ el.width=el.height=size
+ return el.getContext('2d')
+}
+const glow=layer(1),diffusion=layer(1),dust=layer(384),q=screenCtx
+const grains=dust.createImageData(384,384)
+for(let j=0;j<grains.data.length;j+=4){
+ const n=(Math.random()+Math.random()+Math.random())*85
+ grains.data.set([n,n,n,255],j)
+}
+dust.putImageData(grains,0,0)
+const texture=q.createPattern(dust.canvas,'repeat')
+let lastShot=-2
+function expose(now,focus,run,dt){
+ if(!w||!h)return
+ const useFilm=renderSettings?.film??(film.textContent==='FILM')
+ if(!useFilm){q.drawImage(source,0,0);lastShot=-2;return}
+ const step=Math.floor(now*.024),short=min(w,h),unit=short/760
+ const noise=k=>{const f=sin(k*127.1+37.4)*43758.5453;return f-Math.floor(f)}
+ const dx=(.55*sin(now*.003)+.75*(noise(step)-.5))*unit
+ const dy=(.65*cos(now*.0023)+1.2*(noise(step+17)-.5))*unit
+ // Diffuse two reduced copies to simulate highlight bleed in the emulsion.
+ const W=Math.ceil(w/5),H=Math.ceil(h/5)
+ if(glow.canvas.width!==W||glow.canvas.height!==H){
+  for(const ctx of [glow,diffusion]){ctx.canvas.width=W;ctx.canvas.height=H}
+  lastShot=-2
+ }
+ // Threshold the glow source so dark cell interiors stay dark.
+ glow.filter='contrast(158%)'
+ glow.drawImage(source,0,0,W,H)
+ glow.filter='none'
+ diffusion.fillStyle='#000';diffusion.fillRect(0,0,W,H)
+ diffusion.filter='blur('+max(1.1,2.4*unit)+'px)'
+ diffusion.drawImage(glow.canvas,0,0)
+ diffusion.filter='none'
+ q.save()
+ const persistence=run&&focus===lastShot?min(.32,exp(-dt*57)):0
+ lastShot=focus
+ q.globalAlpha=1-persistence
+ q.filter='saturate(90%) sepia(7%) contrast(108%) brightness(103%)'
+ q.drawImage(source,dx-2*unit,dy-2*unit,w+4*unit,h+4*unit)
+ q.filter='none'
+ q.globalCompositeOperation='screen'
+ q.globalAlpha=.33*(1-persistence)
+ q.drawImage(glow.canvas,dx,dy,w,h)
+ q.globalAlpha=.72*(1-persistence)
+ q.drawImage(diffusion.canvas,dx,dy,w,h)
+ diffusion.globalCompositeOperation='multiply'
+ diffusion.fillStyle='#ff5928';diffusion.fillRect(0,0,W,H)
+ diffusion.globalCompositeOperation='source-over'
+ q.globalAlpha=.68*(1-persistence)
+ q.drawImage(diffusion.canvas,dx+unit*2,dy+unit,w,h)
+ q.globalAlpha=1
+ q.globalCompositeOperation='source-over'
+ const falloff=q.createRadialGradient(w*.5,h*.49,short*.23,w*.5,h*.5,Math.hypot(w,h)*.51)
+ falloff.addColorStop(0,'#00000000');falloff.addColorStop(.68,'#00000020');falloff.addColorStop(1,'#000000b0')
+ q.fillStyle=falloff;q.fillRect(0,0,w,h)
+ q.globalCompositeOperation='overlay'
+ q.globalAlpha=.016*noise(step+1);q.fillStyle='#ffeabc';q.fillRect(0,0,w,h)
+ q.save()
+ const grainSize=max(1,short/920)
+ q.scale(grainSize,grainSize);q.translate(-Math.floor(noise(step+16)*384),-Math.floor(noise(step+9)*384))
+ q.fillStyle=texture;q.globalAlpha=.23
+ q.fillRect(0,0,w/grainSize+384,h/grainSize+384)
+ q.restore()
+ // A softer, slightly larger grain moves independently at film cadence.
+ // Overlay keeps the black background black.
+ q.save()
+ const fleck=max(1.5,short/520)
+ q.scale(fleck,fleck)
+ q.translate(-Math.floor(noise(step+41)*384),-Math.floor(noise(step+73)*384))
+ q.fillStyle=texture;q.globalAlpha=.14
+ q.fillRect(0,0,w/fleck+384,h/fleck+384)
+ q.restore()
+ for(let i=0;i<11;i++){
+  const seed=step*19+i
+  q.globalAlpha=.12+.31*noise(seed+3)
+  q.fillStyle=i%3?'#ede6cd':'#000'
+  q.beginPath();q.ellipse(w*noise(seed),h*noise(seed+82),unit*(.45+noise(seed+21)),unit*.72,seed,0,T);q.fill()
+ }
+ q.restore()
+}
+const traces=Array.from({length:6},()=>Array(64).fill(0))
+let sampled=-1
+// A quick envelope pushes the leading edge ahead of the heavier body.
+const releases=[.34,.21,.095,.09,.18,.41]
+const accents=new Float32Array(6),accentTimes=[.17,.083,.074,.058,.11,.16]
+const flashes=new Float32Array(6)
+const brightness=new Float32Array(6)
+const lastMeter=new Float32Array(6)
+function updatePigment(i,raw,x,previous,noteAttack,dt,run){
+ // Detect edges before the motion thresholds or MIDI gates flatten the signal.
+ const meter=min(1,max(0,(raw-.015)/(tops[i]-.015)))
+ const edge=max(0,meter-lastMeter[i]-.014)
+ lastMeter[i]=run?meter:0
+ if(!run){brightness[i]=1;flashes[i]=0;return}
+ const gain=i===3?6:3.7
+ const attack=max(edge*gain,noteAttack*1.35,(x-previous-.012)*1.35)
+ const hit=min(1,attack,meter*5)
+ flashes[i]=max(hit,flashes[i]*exp(-dt/(i===3?.115:.095)))
+ // Leave room for accents even on a sustained, loud channel.
+ const base=.70*Math.pow(meter,.85)
+ const target=base+(1-base)*flashes[i]
+ const tau=target>brightness[i]?.012:.082
+ brightness[i]=target+(brightness[i]-target)*exp(-dt/tau)
+}
+function drumSample(windows,wave,beat){
+ const clip=windows?.find(([start,end])=>beat>=start&&beat<end)
+ if(!clip||!wave?.length)return null
+ return wave[Math.floor((beat-clip[0])*24+1e-6)%wave.length]/255
+}
+function drumInput(s,i,b,run){
+ if(!run)return 0
+ if(s.levels[i]>0)return s.levels[i]
+ const kick=i===2
+ const gain=kick?s.kickFallback:s.percFallback
+ if(!gain)return 0
+ const sample=kick?drumSample(s.kickWindows,s.kickWave,b):drumSample(s.percWindows,s.percWave,b)
+ return gain*Math.sqrt(sample??0)
+}
+function kickLevel(raw,beat,windows,fallback){
+ const clip=windows?.find(([start,end])=>beat>=start&&beat<end)
+ if(!clip)return fallback
+ if(raw<.01)return 0
+ // The rumble holds the meter high. Shape only this loop's kick transients.
+ const phase=(beat-clip[0])%1
+ const hit=exp(-max(0,phase-.105)*6.8)
+ return min(1,raw/.75)*(.065+.935*hit)
+}
+function paintMotion(i,dt,run){
+ const level=L[i]
+ const tau=level>pressure[i]?(i===2||i===3?.013:i===1?.021:.035):releases[i]
+ pressure[i]+=(level-pressure[i])*(1-exp(-dt/tau))
+ const front=run?accents[i]:0
+ const size=run?.50+1.44*min(1,.68*pressure[i]+.32*level+.36*front):1
+ return [size,front]
+}
+function frame(now){
+ let dt=min(.1,(now-prev)/1000);prev=now
+ let age=s.age+(now-stamp)/1000,ok=!!s.levels&&age<1
+ const stalled=ok&&s.playing&&now-lastMovement>750
+ const run=ok&&s.playing&&!stalled&&!stopping
+ let b=drag?+bar.value:ok?s.beat+(run?age*s.tempo/60:0):0
+ if(!drag&&s.loop&&b>=s.start+s.length)b=s.start+(b-s.start)%s.length
+ const end=s.end||(s.start+s.length)||240
+ if(+bar.max!==end)bar.max=end
+ b=max(0,min(b,end))
+ if(run&&!drag&&phase!==null){
+  const predicted=phase+dt*s.tempo/60
+  const delta=b-predicted
+  if(Math.abs(delta)<.48)b=predicted+delta*(1-exp(-dt*5))
+ }
+ phase=b
+ if(run)preview=null
+ const previewing=preview!==null&&!drag&&!run
+ if(previewing)b=preview
+ if(!drag)bar.value=b
+ $('#rail').style.setProperty('--p',b/end*100+'%')
+ $('#counter').textContent=b.toFixed(2).padStart(5,'0')+' / '+end
+ $('#status').textContent=previewing?'PREVIEW':now<error?'TRANSPORT UNAVAILABLE':ok?(s.record?'REC':stopping?'STOPPING':stalled?'LIVE STALLED':run?'● LIVE':'READY')+'  /  '+Math.round(s.tempo)+' BPM':s.wrong?'SET CHANGED':'WAITING FOR LIVE'
+ play.ariaLabel=s.playing?'Pause':'Play';play.disabled=!ok||s.record||busy||arming||recording;bar.disabled=!ok||s.record||arming||recording
+ if(!arming&&!recording)rec.disabled=!ok||s.record||busy||drag||!(s.end>(s.loop?s.start:0))
+ if(!saving){
+  if(recording&&now>=started&&now<passInfo.deadline&&run)sample(now,b,run,previewing)
+  drawFrame(now,dt,b,run,previewing,s)
+ }
+ requestAnimationFrame(frame)
+}
+function drawFrame(now,dt,b,run,previewing,s){
+ function readNotes(events=[]){
+  const note=events.findLast(n=>n[0]<=b)
+  const elapsed=note?b-note[0]:Infinity
+  const velocity=note?note[3]/127:0
+  const attack=run?velocity*exp(-elapsed*15):0
+  const gate=run&&note?velocity*exp(-max(0,elapsed-note[1])*23):0
+  return {events,note,attack,gate,level:min(1,gate*.68+attack*.81)}
+ }
+ const modular=readNotes(s.modular),moog=readNotes(s.midi)
+ moog.level=min(1,moog.gate*.8+moog.attack*.62)
+ const {note,attack}=moog
+ const voices={1:modular,5:moog}
+ const kickInput=drumInput(s,2,b,run)
+ const percInput=drumInput(s,3,b,run)
+ L.forEach((v,i)=>{
+  // Do not seed unassigned colours or carry old levels into a smaller set.
+  const missing=!!s.levels&&i>=s.levels.length
+  meters[i].hidden=missing
+  if(missing){
+   L[i]=pressure[i]=accents[i]=brightness[i]=lastMeter[i]=flashes[i]=0
+   traces[i].fill(0)
+   return
+  }
+  const raw=i===2?kickInput:i===3?percInput:run?max(0,s.levels[i]):0
+  let x=min(1,raw/.09)*(.12+.88*min(1,max(0,(raw-floors[i])/(tops[i]-floors[i]))))
+  if(i===2)x=kickLevel(raw,b,s.kickWindows,x)
+  if(voices[i]?.events.length)x=voices[i].level
+  updatePigment(i,raw,x,v,voices[i]?.attack||0,dt,run)
+  if(i===3)x=max(x,min(1,raw/tops[i])*.72,flashes[i]*.68)
+    // Measure the rise before smoothing. MIDI attacks can retrigger during a held note.
+    const rise=max(0,x-v)*(i===3?2.4:1.18)
+    accents[i]=run?min(1,max(rise,voices[i]?.attack||0,accents[i]*exp(-dt/accentTimes[i]))):0
+  L[i]+=(x-v)*(1-exp(-dt*(x>v?65:voices[i]?35:i===3?29:i===2?20:10)))
+  meters[i].style.height=2+L[i]*17+'px'
+ })
+ const tick=Math.floor(b*24)
+ if(run&&tick!==sampled){
+  const steps=tick-sampled
+  traces.forEach((a,i)=>{
+   if(steps<0||steps>12)a.fill(0)
+   const prev=a[63],count=max(1,min(steps,12))
+   for(let k=1;k<=count;k++){
+    const wave=i===2?drumSample(s.kickWindows,s.kickWave,(tick-count+k)/24):null
+    const point=wave===null?prev+(L[i]-prev)*k/count:wave*min(1,kickInput/.68)
+    // Resample short Perc hits between animation frames when its meter is hidden.
+    const fromPerc=i===3&&!s.levels[3]&&s.percFallback
+    a.shift();a.push(fromPerc?drumInput(s,3,(tick-count+k)/24,run):point)
+   }
+  })
+  sampled=tick
+ }
+ // Integrate speed changes without jumping the current or moving Live's playhead.
+ const flowRate=renderSettings?.speed??+speed.value
+ if(flowPosition===null||Math.abs(b-flowPosition)>1.1||(!run&&b!==flowPosition))flowBeat=b
+ else if(run)flowBeat+=(b-flowPosition)*flowRate
+ flowPosition=b
+ const sculpt=(renderSettings?.objectMode??objectMode)&&ink?.supports3D
+ // Continue the turn across Live loop boundaries. Pause holds the viewing angle.
+ if(sculpt&&run)cloudAngle=(cloudAngle+dt*T/90)%T
+ const turn=sculpt?cloudAngle:0
+ // Rotate in physical pixels so both axes keep the same scale.
+ const fit=sculpt?1.32:1
+ const p=T*flowBeat/30,R=min(w,h)*(h>w?.91:.96),vertical=h>w
+ g.globalCompositeOperation='source-over';g.fillStyle='#000';g.fillRect(0,0,w,h)
+ g.save();g.translate(w/2,h/2);g.scale(R,R);g.globalCompositeOperation='lighter'
+ const palette=['#65efdc','#ff7945','#ff435b','#d0f586','#c09aff','#65acff']
+ const placedTags=[]
+ function tag(i,name,px){
+  const channel=s.channels?.[i]
+  const showChannel=channel && (run||previewing) && b%16>=12
+  if(showChannel)name='Ableton channel '+channel
+  g.save()
+  g.globalCompositeOperation='source-over';g.globalAlpha=1
+  g.font='400 '+px+'px "IBM Plex Mono", monospace';g.letterSpacing=px*.085+'px'
+  g.textAlign='center';g.textBaseline='middle'
+  if(showChannel)g.letterSpacing='0px'
+  // Keep glyphs at their natural width even as the ink underneath contracts.
+  const limit=max(px*4.4,min(w-2*px,px*15))
+  if(g.measureText(name).width>limit){
+   const chars=Array.from(name)
+   while(chars.length&&g.measureText(chars.join('')+'…').width>limit)chars.pop()
+   name=chars.join('')+'…'
+  }
+  const width=max(px*4.4,Math.ceil(g.measureText(name).width)),half=width/2
+  const {e:center,f:base}=g.getTransform(),inset=half+px
+  const cx=max(inset,min(w-inset,center))
+  let cy=base
+  if(sculpt&&!close){
+   const gap=px*2.76
+   const near=placedTags.filter(tag=>Math.abs(tag.x-cx)<tag.inset+inset)
+   const candidates=[max(gap*.6,min(h-gap*.6,base)),...near.flatMap(tag=>[tag.y-gap,tag.y+gap])]
+   cy=candidates.sort((a,b)=>Math.abs(a-base)-Math.abs(b-base))
+    .find(y=>y>=gap/2&&y<=h-gap/2&&near.every(tag=>Math.abs(tag.y-y)>=gap-.01))??base
+   placedTags.push({x:cx,y:cy,inset})
+  }
+  g.translate(cx-center,cy-base)
+  g.fillStyle='#000';g.fillRect(-half-px*.5,-px*1.21,width+px,px*2.42)
+  g.fillStyle='#fff';g.fillText(name,0,-px*.45)
+  const floor=px*.87,height=px*.64
+  g.fillStyle='#ffffff40';g.fillRect(-half,floor,width,1)
+  g.strokeStyle=g.fillStyle='#fff'
+  const midi=voices[i]?.events
+  if(midi?.length){
+   const span=3,playhead=-width*.15
+   for(const [start,duration,pitch,vel] of midi){
+    const x=playhead+(start-b)*width/span
+    const left=max(-half,x),right=min(half,x+duration*width/span)
+    if(right<=left)continue
+    g.globalAlpha=start<=b&&start+duration>b?1:.56
+    g.fillRect(left,floor-height*vel/127,max(.8,right-left-1),height*vel/127)
+   }
+   g.globalAlpha=1;g.fillStyle='#fff';g.fillRect(playhead,floor-height-1,1.3,height+3)
+  }else{
+   const kick=i===2
+   const right=kick?half-px*.42:half
+   if(kick){
+    const input=min(1,kickInput)
+    g.fillRect(half-px*.22,floor-height*input,px*.22,height*input)
+   }
+   g.lineWidth=max(1,px*(kick?.145:.09));g.beginPath()
+   traces[i].forEach((level,k)=>g.lineTo(-half+k*(half+right)/63,floor-height*(run?level:0)))
+   g.stroke()
+   g.fillRect(right-1,floor-height*L[i]-1,2,2)
+  }
+  g.restore()
+ }
+ function line(n,opacity,fn,weight=1){
+  g.globalAlpha=min(1,opacity);g.lineWidth=max(.00085,weight/R);g.beginPath()
+  for(let k=0;k<=n;k++){const [x,y]=fn(k/n);g.lineTo(x,y)}
+  g.stroke()
+ }
+ // Keep label boundaries independent of neighbouring audio.
+ if(vertical)g.rotate(PI/2)
+ const sites=[[-.594,-.048],[.585,.099],[0,0],[-.216,-.289],[-.305,.265],[.253,-.273]]
+ const cells=sites.map(([x,y],i)=>{
+  const motion=paintMotion(i,dt,run)
+  if(i===2)return [0,0,.018,motion]
+  const t=p+i*2.37
+  return [x+.045*sin(t)+.015*cos(3*t),y+.042*cos(t)+.012*sin(2*t),i===2?.018:0,motion]
+ })
+ const [focus,progress]=shotAt(b,run,kickInput)
+ const labelPx=max(11,R*(vertical?.033:.023))
+ const close=focus>=0
+ const dolly=progress*progress*(3-2*progress)
+ const zoom=close?2.68*(1+.12*dolly):fit
+ if(sculpt&&!close){
+  g.rotate(turn);g.scale(fit,fit)
+ }
+ if(close){
+  const [cx,cy]=cells[focus]
+  g.scale(zoom,zoom)
+  g.translate(-cx+.024*(dolly-.5),-cy)
+ }
+ function body(i,tilt,draw){
+  const [x,y,power]=cells[i],color=palette[i],l=L[i],visibility=brightness[i]
+  const planes=[[1,0,.885-x],[-1,0,.885+x],[0,1,.497-y],[0,-1,.497+y]]
+  cells.forEach(([a,b,q],j)=>{
+   if(i===j)return
+   const dx=a-x,dy=b-y
+   planes.push([dx,dy,max(.012,(dx*dx+dy*dy+power-q)*.5)])
+  })
+  const shape=[],n=200
+  let radius=0
+  for(let j=0;j<n;j++){
+   const a=T*j/n,u=cos(a),v=sin(a)
+   let sum=0
+   for(const [dx,dy,d] of planes){
+    const m=max(0,(u*dx+v*dy)/d),m2=m*m,m4=m2*m2
+    sum+=m4*m4
+   }
+   const r=Math.pow(sum,-1/8)*(.974+.011*sin(5*a+2*p+i)+.006*cos(9*a-3*p))
+   shape.push([u*r,v*r]);radius+=r/n
+  }
+  g.save();g.translate(x,y)
+  function skin(scale,wave){
+   g.beginPath()
+   for(let j=0;j<n;j++){
+    const [a,b]=shape[j],s=scale+wave*sin(6*T*j/n+4*p+i)
+    g.lineTo(a*s,b*s)
+   }
+   g.closePath()
+  }
+  const alive=(run?.32+.68*visibility:1)*(close&&i!==focus?.26:1)
+  skin(1,0)
+  const tint=g.createRadialGradient(0,0,0,0,0,radius*1.36)
+  tint.addColorStop(0,color+'08');tint.addColorStop(.68,color+'18');tint.addColorStop(1,color+'36')
+  g.fillStyle=tint;g.globalAlpha=alive;g.fill()
+  g.strokeStyle=color
+  for(let j=0;j<24;j++){
+   const f=j/24
+   skin(1-.22*f*f,.017*f)
+   g.globalAlpha=alive*(.034+.18*(1-f)**5+.035*l)
+   g.lineWidth=max(.0013,1/R);g.stroke()
+  }
+  const rim=g.createLinearGradient(-radius,-radius,radius,radius)
+  for(let [offset,c] of [[0,color],[.15,'#edfffe'],[.36,color+'40'],[.65,color],[.84,'#ffffff'],[1,color+'55']])rim.addColorStop(offset,c)
+  g.strokeStyle=rim;g.globalAlpha=alive*.84;g.lineWidth=max(.0018,1.12/R)
+  skin(1,0);g.stroke();g.clip()
+  g.fillStyle=color
+  for(let j=0;j<480;j++){
+   const k=j*137%n
+   const f=.99-.79*((j*.61803399)%1)**2
+   const v=shape[k],size=.0009+.0026*((j*.179)%1)**4
+   g.globalAlpha=alive*(.15+.58*(.5+.5*sin(j*97+3*p)))
+   g.fillRect(v[0]*f+.012*sin(j+p*2),v[1]*f+.012*cos(j*3+p*2),size,size)
+  }
+  if(close&&i!==focus){g.restore();return}
+  g.save()
+  g.rotate(tilt+.38*l*(i%2?1:-1))
+  const r=radius*(run?.39+.31*l:.62)*(i===3?.85:1)
+  const halo=g.createRadialGradient(0,0,0,0,0,r*1.46)
+  halo.addColorStop(0,color+'23');halo.addColorStop(1,color+'00')
+  g.globalAlpha=visibility*(.25+.75*l);g.fillStyle=halo;g.fillRect(-2*r,-2*r,4*r,4*r)
+  g.fillStyle=g.strokeStyle=color;g.scale(r,r)
+  const curve=(n,a,f,weight=1)=>{line(n,a*visibility*(run?.32+1.35*l:.86),f,weight/r); }
+  draw(l,curve,r,visibility)
+  g.restore()
+  // Find a horizontal chord inside the moving membrane in screen coordinates.
+  const name=s.names?.[i]
+  if(name&&!close){
+   if(sculpt){g.rotate(-turn);g.scale(1/fit,1/fit)}
+   if(vertical)g.rotate(-PI/2)
+   const pts=vertical?shape.map(([u,v])=>[-v,u]):shape
+   const depth=pts[vertical?0:n/4][1],drift=p+i*2.31
+   const yText=depth*(.63+.042*sin(drift*2))
+   let left=0,right=0
+   for(let j=0;j<n;j++){
+    const [ax,ay]=pts[j],[bx,by]=pts[(j+1)%n]
+    if((ay>yText)===(by>yText))continue
+    const cross=ax+(bx-ax)*(yText-ay)/(by-ay)
+    left=min(left,cross);right=max(right,cross)
+   }
+   const xText=(left+right)*.5+(right-left)*.045*sin(drift)
+   g.translate(sculpt?xText*.35*fit:xText,sculpt?yText*.54*fit:yText);g.scale(1/R,1/R)
+   g.globalCompositeOperation='source-over'
+   tag(i,name,labelPx)
+  }
+  g.restore()
+ }
+
+ body(5,-.28+.15*sin(p),(l,curve)=>{
+  for(let j=0;j<45;j++){
+   let f=j/44,v=f*(3+3*l+attack*4)+p*2+l*sin(f*5)+(note?note[2]-44:0)*.09,r=.53+.15*cos(f*7+p*3)+.15*l+.19*attack
+   curve(6,.27+.36*f,t=>[r*cos(T*t+v)+.15*sin(f*6+p),1.42*(f-.5)+.32*r*sin(T*t+v)],j%9===0?1.5:.9)
+  }
+ })
+ body(4,-.24+.12*sin(2*p),(l,curve)=>{
+  for(let j=0;j<44;j++){
+   let f=j/43
+   curve(108,.28+.34*f,t=>{
+    let x=cos(T*t)
+    return [x*(1-.35*f),(.09+.28*f+.32*l)*sin(T*t)*(1-.34*cos(PI*x))+.16*sin(5*x+3*p+f*2)]
+   })
+  }
+ })
+
+ body(3,-.47,(l,curve,r,visibility)=>{
+  for(let k=-9;k<=9;k++)for(let j=-12;j<=12;j++){
+   if(k*k*2+j*j>148)continue
+   const v=sin(k*82+j*31+9*p),x=.09*j+.24*l*v,y=.09*k+.13*cos(j*.4+p*4)+.22*l*sin(k+j)
+   g.globalAlpha=visibility*(.18+.78*(.5+.5*v)**3)
+   g.fillRect(x,y,.018+.036*l,.021+.054*(1-v)+.13*l)
+  }
+ })
+ body(0,-.58+.26*sin(p),(l,curve)=>{
+  for(let j=0;j<76;j++){
+   const v=j*T/76
+   curve(140,.3+.21*cos(v),t=>{
+    let u=T*t,r=.72+(.17+.18*l)*cos(v+3*u+2*p+1.4*l)+.088*sin(4*u-3*p)
+    return [r*cos(u),.72*r*sin(u)+.22*sin(v+3*u+2*p)+.11*sin(3*u+p)]
+   })
+  }
+ })
+ body(1,.44-.35*sin(2*p)+.44*modular.attack,(l,curve)=>{
+  const bend=(modular.note?(modular.note[2]-44)*.075:0)+modular.attack*.72
+  for(let j=0;j<68;j++){
+   let v=j/68*PI+p,cv=cos(v),sv=sin(v)
+   curve(132,.22+.29*cv*cv,t=>{
+    let u=t*T,x=.94*cos(u),y=(.30+.48*l)*sin(2*u+2*p+1.7*l+bend)*sv+.28*sin(u)*cv
+    return [x*cv-y*sv,x*sv+y*cv]
+   })
+  }
+ })
+ body(2,0,(l,curve)=>{
+  for(let j=0;j<44;j++){
+   let f=j/44,r=.12+.71*f+.17*l+.049*cos(f*13-p*12)*(.3+l)
+   curve(116,.28+.64*(1-f)**3+.27*l,t=>{
+    let a=t*T,z=r+.033*sin(4*a+f*6+2*p)
+    return [z*cos(a),z*sin(a)]
+   },j%8===0?1.65:.92)
+  }
+ })
+ g.restore();g.globalAlpha=1
+ if(close&&s.names?.[focus]){
+  g.save()
+  g.globalCompositeOperation='source-over'
+  const name=s.names[focus]
+  g.translate(w*.5+R*.014*sin(2*p),h*.86+R*.008*cos(p*3))
+  tag(focus,name,labelPx)
+  g.restore()
+ }
+ expose(run?now:0,focus,run,dt)
+}
+requestAnimationFrame(frame)
+</script>

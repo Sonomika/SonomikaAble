@@ -1,7 +1,30 @@
-node_modules/
+# Local exports, audio/video captures and editor projects
+Recordings/
+*.mp4
+*.mov
+*.webm
+*.wav
+*.llc
+*.pcm
 *.log
+*.log.*
+__pycache__/
+*.py[cod]
+*.npz
+*.npy
+.venv/
 .env
-*.local.json
+.env.*
 .DS_Store
-*.tgz
-.staging/
+Thumbs.db
+.idea/
+.vscode/
+dist/
+# Only factory patches belong in the public repository.
+/Patches/*
+!/Patches/Factory/
+/Patches/User/
+/Tools/
+/App/vendor/
+*.local.json
+*.als

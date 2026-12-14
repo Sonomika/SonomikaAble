@@ -1,63 +1,61 @@
 # SonomikaAble
 
-SonomikaAble is an open-source bridge that links a saved Ableton Live Set to a browser visual. When you load that Set, SonomikaAble opens the linked page in your default browser.
+SonomikaAble is an open-source, browser-based visual instrument for Ableton Live. Load a patch, sync visuals to your tracks, and project or record the result.
 
-The local bridge connects to Live through [ableton-js](https://github.com/leolabs/ableton-js). You can use the built-in visual or link a page you host yourself.
+## Quick start
 
-## Set up the bridge
+1. Install Python 3.13 on Windows and open a Live Set in Ableton Live.
+2. Enable a compatible AbletonMCP Remote Script in Live. This separate dependency must listen on localhost port 9877 and support the commands listed below.
+3. Double-click **Open SonomikaAble.cmd**. Open **PATCHES** in the header to search the Factory and User lists. Choose a result or use the arrow keys and Enter. Leave the console open while using the app.
+4. Press Play in Live or in the browser. The interface opens at [localhost on port 17845](http://127.0.0.1:17845/).
 
-Use Ableton Live 12 and Node.js 22 or newer. From the repository folder, run
+## Controls
 
-```sh
-npm ci
-node cli.js install-script
-```
+The upper row contains controls for the current patch. The bottom row contains the shared controls for playback, scrubbing, recording and output.
 
-The installer copies the AbletonJS Remote Script into your default Ableton User Library. It leaves an existing AbletonJS folder untouched. If your User Library is in a different location, specify its Remote Scripts folder when installing.
+- Choose **16:9** for landscape or **9:16** for portrait.
+- Use **OUTPUT** to open a separate projection window without controls.
+- Press **Space** to play or pause, **F** for fullscreen, **Esc** to exit fullscreen and **H** to hide or show the interface.
 
-```sh
-node cli.js install-script "/path/to/User Library/Remote Scripts"
-```
+## Install and select patches
 
-Restart Live. In **Settings → Link, Tempo & MIDI**, select **AbletonJS** in a free Control Surface slot. Keep the default loopback address and port 39031. If you set a password in the Remote Script, set the matching `ABLETON_JS_PASSWORD` environment variable before launching the bridge.
+Factory patches ship in `Patches/Factory/`. Put each downloaded or custom patch in its own folder under `Patches/User/`, with `index.html` at the top of the patch folder. The launcher creates the User folder on first run.
 
-## Link a visual
-
-1. Run `npm start` and open a saved Set in Live.
-2. Check that the [local dashboard](http://127.0.0.1:17844/) shows the correct Set path.
-3. Choose the built-in visual or select **Custom browser URL** and enter a trusted HTTPS address or local HTTP address.
-4. Click **Link visual**, then **Open now** to test it.
-
-Keep the bridge running. Switch to another Set and back to confirm the linked page opens automatically. Each saved Set can have its own link. Use **Unlink** to remove it.
-
-## Playback and projection
-
-The built-in visual follows Live's playhead. Use Play, Pause or Space to control playback. Drag the bottom timeline and release to seek. **Preview motion** runs silently without changing playback in Live.
-
-Custom URLs open automatically too. To synchronise a custom page with Live, provide your own connection. The bridge does not send Set data to external pages.
-
-For performances, run `npm start -- --headless` to start the bridge without opening the dashboard. Run one instance per machine.
-
-## Manage links from the command line
-
-Replace the example Set path and URL with your own.
+The app remembers your last selection. Open **PATCHES** again to discover newly installed patches. Changes also update the projection window. Finish recording before switching. To list installed patches or start one by its full name, run these commands from the repository root. Replace `My Patch` with your folder name.
 
 ```sh
-node cli.js link "/path/to/Set.als" "http://localhost:5173/visual"
-node cli.js list
-node cli.js unlink "/path/to/Set.als"
+python App/main.py --list
+python App/main.py --patch "User/My Patch" --open
 ```
 
-## Troubleshooting
+Copy a factory patch into User before customising it. Git ignores user patches and recordings, so back them up separately. Only install patches you trust. A patch can include a Python adapter that runs on your computer.
 
-- **No Set path appears.** Save the Set and check that the AbletonJS control surface is enabled.
-- **A link stopped working after a rename or move.** Links are stored by full file path in `~/.sonomika-able/sets.json`. Link the Set again at its new location.
-- **The same page didn't reopen.** The bridge waits for a stable path change to prevent duplicate tabs. Use **Open now** to reopen a page manually. Switching Sets leaves previously opened tabs in place.
+## Interlock
 
-## Tests
+The Factory patch uses the first six Live track meters, including group tracks. It runs without a saved Set path. Rename a track in Live to update its label. The third visual slot drives the close-ups when CUTS is enabled.
 
-Run `npm test` to check link storage, Set switching, transport commands, recording guards, reconnects and HTTP request validation against a simulated Live connection.
+To rebuild the visual after editing the template, shaders or shared controls, run `python Patches/Factory/Interlock/build_ink.py`.
+
+Optional set-specific MIDI and drum settings belong in `Patches/User/Interlock.local.json`. Keep this file local. Removing it and restarting the app restores the meter-only mapping.
+
+## Optional recording on Windows
+
+Install the recording dependencies from the repository root.
+
+```sh
+python -m pip install -r requirements.txt
+```
+
+**REC** records one loop or the full arrangement from the beginning and saves a 60 fps MP4 in `Recordings/`. Recording captures the default Windows audio output, including sounds from other apps. **SYNC** adjusts audio timing in the exported file. The default advances audio by 80 ms. Set it to zero to remove the offset.
+
+## Live connection
+
+The local bridge uses `get_session_info` for transport and loop timing, `batch` with `get_track_meters` for track names and stereo levels, and `start_playback`, `stop_playback` and `set_current_song_time` for transport control.
+
+If the interface stays on **WAITING FOR LIVE**, check that the Remote Script is enabled and supports these commands. If a grouped track shows no activity, expand its group in Live to restore individual meters.
 
 ## License
 
 SonomikaAble is licensed under the [MIT License](LICENSE).
+
+The embedded IBM Plex Mono font is covered by the [SIL Open Font License](App/IBM-Plex-Mono-OFL.txt).
