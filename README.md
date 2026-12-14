@@ -1,6 +1,6 @@
 # SonomikaAble
 
-Link a saved Ableton Live Set to a browser visual. When you load that Set, SonomikaAble opens the linked page in your default browser.
+SonomikaAble is an open-source bridge that links a saved Ableton Live Set to a browser visual. When you load that Set, SonomikaAble opens the linked page in your default browser.
 
 The local bridge connects to Live through [ableton-js](https://github.com/leolabs/ableton-js). You can use the built-in visual or link a page you host yourself.
 
@@ -57,3 +57,7 @@ node cli.js unlink "/path/to/Set.als"
 ## Tests
 
 Run `npm test` to check link storage, Set switching, transport commands, recording guards, reconnects and HTTP request validation against a simulated Live connection.
+
+## License
+
+SonomikaAble is licensed under the [MIT License](LICENSE).

@@ -1,6 +1,7 @@
 {
   "name": "@sonomika/able",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Open linked browser visuals when an Ableton Live Set loads",
   "type": "module",
