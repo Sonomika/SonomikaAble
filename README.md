@@ -1,12 +1,12 @@
-# SonomikaAble
+# SonomikaLive
 
-SonomikaAble is an open-source, browser-based visual instrument for Ableton Live. Load a patch, sync visuals to your tracks, and project or record the result.
+SonomikaLive is an open-source, browser-based visual instrument for Ableton Live. Load a patch, sync visuals to your tracks, and project or record the result.
 
 ## Quick start
 
 1. Install Python 3.13 on Windows and open a Live Set in Ableton Live.
 2. Enable a compatible AbletonMCP Remote Script in Live. This separate dependency must listen on localhost port 9877 and support the commands listed below.
-3. Double-click **Open SonomikaAble.cmd**. Open the **Browse patches** grid icon in the header to search the Factory and User lists. Choose a result or use the arrow keys and Enter. Leave the console open while using the app.
+3. Double-click **Open SonomikaLive.cmd**. Open the **Browse patches** grid icon in the header to search the Factory and User lists. Choose a result or use the arrow keys and Enter. Leave the console open while using the app.
 4. Press Play in Live or in the browser. The interface opens at [localhost on port 17845](http://127.0.0.1:17845/).
 
 ## Controls
@@ -59,6 +59,6 @@ If the interface stays on **WAITING FOR LIVE**, check that the Remote Script is 
 
 ## License
 
-SonomikaAble is licensed under the [MIT License](LICENSE).
+SonomikaLive is licensed under the [MIT License](LICENSE).
 
 The embedded IBM Plex Mono font is covered by the [SIL Open Font License](App/IBM-Plex-Mono-OFL.txt).
