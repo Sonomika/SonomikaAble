@@ -5,7 +5,7 @@ let s={},stamp=0,drag=false,busy=false,error=0,w,h
 function resize(){if(recording)return;let d=Math.min(devicePixelRatio,1.6);let rect=stage.getBoundingClientRect();w=source.width=c.width=Math.round(rect.width*d);h=source.height=c.height=Math.round(rect.height*d)}
 const stage=$('main'),ratios=document.querySelectorAll('#ratios button')
 new ResizeObserver(resize).observe(stage)
-const rec=$('#record'),notice=$('#notice'),recordTitle=rec.title
+const rec=$('#record'),notice=$('#notice'),recordTitle=rec.title,recordTime=$('#recordTime')
 const syncOffset=$('#syncOffset'),syncToggle=$('#syncToggle'),syncPanel=$('#syncPanel')
 function showSync(open){
  if(open&&!syncPanel.open)syncPanel.showModal()
@@ -58,7 +58,7 @@ function resetCapture(){
  recording=false;saving=false;renderSettings=null;historyFrames=[];take='';resetPatch()
  resize();phase=null
  syncToggle.disabled=false
- rec.classList.remove('running');rec.textContent='';rec.ariaLabel='Record';rec.title=recordTitle;rec.disabled=false
+ rec.classList.remove('running');recordTime.textContent='';rec.ariaLabel='Record';rec.title=recordTitle;rec.disabled=false
  ratios.forEach(btn=>btn.disabled=false)
 }
 function sample(now,b,run,previewing){
@@ -160,7 +160,7 @@ rec.onclick=async()=>{
   let ticks=0
   function clock(){
    const t=Math.floor((performance.now()-started)/1000)
-   rec.textContent=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')
+   recordTime.textContent=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')
    if(++ticks%4===0)capture('chunk').then(r=>{
     if(recording&&!saving)notice.textContent=r.silent?'No Windows audio detected':message
    }).catch(e=>{if(recording&&!saving){notice.textContent=e.message;resetCapture()}})
