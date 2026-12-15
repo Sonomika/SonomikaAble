@@ -286,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     (PATCHES/'User').mkdir(parents=True,exist_ok=True)
     patches=discover()
-    parser=argparse.ArgumentParser(description='SonomikaLive')
+    parser=argparse.ArgumentParser(description='SonomikaAble')
     parser.add_argument('--patch',help='Factory/Name, User/Name or a unique patch name')
     parser.add_argument('--list',action='store_true')
     parser.add_argument('--open',action='store_true')
@@ -325,7 +325,7 @@ if __name__=='__main__':
     ThreadingHTTPServer.allow_reuse_address=False
     server=ThreadingHTTPServer((HOST,PORT),Handler)
     threading.Thread(target=poll,daemon=True).start()
-    print(f'SonomikaLive / {folder.name} / {ORIGIN}',flush=True)
+    print(f'SonomikaAble / {folder.name} / {ORIGIN}',flush=True)
     remember_patch()
     if args.open:webbrowser.open(ORIGIN)
     server.serve_forever()
