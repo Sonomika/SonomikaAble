@@ -1,14 +1,15 @@
 document.fonts.load('400 16px "IBM Plex Mono"')
-const $=q=>document.querySelector(q),c=$('canvas'),screenCtx=c.getContext('2d'),source=document.createElement('canvas'),g=source.getContext('2d'),bar=$('#rail input'),play=$('#play'),meters=document.querySelectorAll('i')
+const $=q=>document.querySelector(q),c=$('canvas'),screenCtx=c.getContext('2d'),source=document.createElement('canvas'),g=source.getContext('2d'),bar=$('#rail input'),rewind=$('#rewind'),play=$('#play'),meters=document.querySelectorAll('i')
 let recording=false,arming=false,passInfo=null,endTimer
 let s={},stamp=0,drag=false,busy=false,error=0,w,h
 function resize(){if(recording)return;let d=Math.min(devicePixelRatio,1.6);let rect=stage.getBoundingClientRect();w=source.width=c.width=Math.round(rect.width*d);h=source.height=c.height=Math.round(rect.height*d)}
 const stage=$('main'),ratios=document.querySelectorAll('#ratios button')
 new ResizeObserver(resize).observe(stage)
-const rec=$('#record'),notice=$('#notice')
+const rec=$('#record'),notice=$('#notice'),recordTitle=rec.title
 const syncOffset=$('#syncOffset'),syncToggle=$('#syncToggle'),syncPanel=$('#syncPanel')
 function showSync(open){
- syncPanel.hidden=!open
+ if(open&&!syncPanel.open)syncPanel.showModal()
+ if(!open&&syncPanel.open)syncPanel.close()
  syncToggle.setAttribute('aria-expanded',String(open))
 }
 function setSync(value,save=false){
@@ -17,14 +18,21 @@ function setSync(value,save=false){
  const text=(ms>0?'+':ms<0?'−':'')+Math.abs(ms)+' ms'
  $('#syncValue').textContent=text
  syncOffset.setAttribute('aria-valuetext',text)
- syncToggle.title='Export audio '+text
+ syncToggle.title='Options · Audio sync '+text
  if(save)localStorage.setItem('interlock-audio-offset',syncOffset.value)
 }
 setSync(localStorage.getItem('interlock-audio-offset'))
-syncToggle.onclick=()=>showSync(syncPanel.hidden)
+syncToggle.onclick=()=>showSync(true)
+$('#closeOptions').onclick=()=>showSync(false)
+syncPanel.onclose=()=>syncToggle.setAttribute('aria-expanded','false')
+syncPanel.onclick=e=>{
+ if(e.target!==syncPanel)return
+ const r=syncPanel.getBoundingClientRect()
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)showSync(false)
+}
 syncOffset.oninput=()=>setSync(syncOffset.value,true)
 $('#syncDefault').onclick=()=>setSync(-80,true)
-document.addEventListener('pointerdown',e=>{if(!syncPanel.contains(e.target)&&e.target!==syncToggle)showSync(false)})
+
 let take='',started,recTimer,historyFrames=[],saving=false,initial,renderSettings=null
 async function capture(op,data=''){
  const headers={'Content-Type':'application/octet-stream','X-Take':take,'X-Request':crypto.randomUUID()}
@@ -50,7 +58,7 @@ function resetCapture(){
  recording=false;saving=false;renderSettings=null;historyFrames=[];take='';resetPatch()
  resize();phase=null
  syncToggle.disabled=false
- rec.classList.remove('running');rec.textContent='REC';rec.disabled=false
+ rec.classList.remove('running');rec.textContent='';rec.ariaLabel='Record';rec.title=recordTitle;rec.disabled=false
  ratios.forEach(btn=>btn.disabled=false)
 }
 function sample(now,b,run,previewing){
@@ -82,7 +90,7 @@ async function stopCapture(atEnd=false){
  const finish=atEnd?min(performance.now(),passInfo.deadline):performance.now()
  const duration=max(.1,(finish-started)/1000)
  saving=true;clearInterval(recTimer)
- rec.disabled=true;rec.textContent='SAVING'
+ rec.disabled=true;rec.ariaLabel='Saving recording'
  notice.textContent='Saving MP4 · Keep tab open'
  if(passInfo?.launch&&s.playing&&!s.record&&!busy)send('pause')
  try{
@@ -131,7 +139,7 @@ rec.onclick=async()=>{
  if(arming||busy||s.record||!s.levels)return
  showSync(false);syncToggle.disabled=true
  arming=true;preview=null;drag=false
- rec.disabled=true;rec.textContent='STARTING';notice.textContent='Starting one pass from the beginning…'
+ rec.disabled=true;rec.ariaLabel='Starting recording';notice.textContent='Starting one pass from the beginning…'
  try{
   ratios.forEach(btn=>btn.disabled=true)
   const pass=await capture('pass')
@@ -147,12 +155,12 @@ rec.onclick=async()=>{
   historyFrames=[];recording=true;arming=false
   sample(started,pass.begin,true,false)
   scheduleEnd(started,length*1000)
-  rec.classList.add('running');rec.disabled=false
+  rec.classList.add('running');rec.ariaLabel=rec.title='Stop recording';rec.disabled=false
   notice.textContent=message
   let ticks=0
   function clock(){
    const t=Math.floor((performance.now()-started)/1000)
-   rec.textContent='STOP '+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')
+   rec.textContent=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')
    if(++ticks%4===0)capture('chunk').then(r=>{
     if(recording&&!saving)notice.textContent=r.silent?'No Windows audio detected':message
    }).catch(e=>{if(recording&&!saving){notice.textContent=e.message;resetCapture()}})
@@ -165,14 +173,23 @@ rec.onclick=async()=>{
 }
 addEventListener('beforeunload',e=>{if(recording||arming){e.preventDefault();e.returnValue=''}})
 let lastMovement=0,stopping=false
+let seekTarget=null,seekDeadline=0,meterDeadline=0
 function updateTransport(data){
  if(loadedPatch&&data.activePatch&&loadedPatch!==data.activePatch&&!recording&&!arming&&!saving){
   if(!switching){switching=true;location.reload()}
   return
  }
  const now=performance.now()
+ // Live sometimes returns its previous playhead for one poll after a seek.
+ if(seekTarget!==null){
+  const tolerance=data.playing?2:.04
+  if(now<seekDeadline&&(!Number.isFinite(data.beat)||Math.abs(data.beat-seekTarget)>tolerance))return
+  seekTarget=null
+  meterDeadline=now+360
+ }
  if(!s.playing||!data.playing||s.beat!==data.beat)lastMovement=now
  s=data
+ syncCues(data.locators||[],timelineEnd(data))
  stamp=now
  checkPass(now,data)
 }
@@ -182,10 +199,122 @@ async function poll(){
  setTimeout(poll,s.playing?50:180)
 }
 if(location.protocol!=='file:'&&!new URLSearchParams(location.search).has('demo'))poll()
+// Position is measured in quarter notes by the Live transport.
+const cueLane=$('#cues'),cueTip=$('#cueTip'),currentCue=$('#currentCue')
+let cueData=[],cueKey='',cueEnd=0,activeCue=null,lockedCues=false
+const loopButton=$('#markerLoop')
+function timelineEnd(data){
+ const end=data.songLength||data.end||240
+ const last=data.locators?.at(-1)
+ return last?.time>0&&last.time<=end&&/^(?:\d+\s*-\s*)?end$/i.test(last.name.trim())?last.time:end
+}
+function pairAt(beat){
+ const i=s.locators?.findLastIndex(c=>c.time<=beat)
+ return i>=0&&s.locators[i+1]?.time<=timelineEnd(s)?s.locators[i]:null
+}
+function selectBeat(beat){
+ const cue=s.loop&&pairAt(beat)
+ if(cue)return send('loop_jump',beat)
+ return send('seek',beat)
+}
+loopButton.onclick=()=>{
+ if(loopButton.disabled||busy||drag||recording||saving||arming||s.record)return
+ const cue=pairAt(phase??s.beat)
+ if(s.loop)send('loop_off')
+ else if(cue)send('loop_on',cue.time)
+}
+let loopMark=null
+function displayLoop(beat,locked){
+ const cue=pairAt(beat)
+ loopButton.disabled=locked||(!s.loop&&!cue)
+ const pressed=String(!!s.loop)
+ if(loopButton.getAttribute('aria-pressed')!==pressed)loopButton.setAttribute('aria-pressed',pressed)
+ const title=s.loop?'Disable loop':cue?'Loop '+cue.name:'Select a section between two markers'
+ if(loopButton.title!==title)loopButton.title=title
+ const marker=s.loop?cueLane.children[cueData.findIndex(c=>c.time===s.start)]||null:null
+ if(loopMark!==marker){
+  loopMark?.classList.remove('inLoop')
+  marker?.classList.add('inLoop')
+  loopMark=marker
+ }
+}
+function syncCues(rows,end){
+ const key=JSON.stringify(rows)
+ if(key===cueKey&&cueEnd===end)return
+ cueKey=key;cueEnd=end;activeCue=null;currentCue.textContent=''
+ cueTip.hidden=true
+ cueData=rows.filter(c=>Number.isFinite(c.time)&&c.time>=0&&c.time<end)
+ const group=document.createDocumentFragment()
+ cueData.forEach((cue,i)=>{
+  const node=document.createElement('button')
+  const next=cueData[i+1]?.time??end
+  const label=cue.name||'Locator '+(i+1)
+  node.textContent=label.replace(/^\d+\s+-\s+/,'')||label
+  node.setAttribute('aria-label',label)
+  node.style.left=100*cue.time/end+'%'
+  node.style.width=100*(next-cue.time)/end+'%'
+  node.disabled=lockedCues
+  node.onpointerenter=node.onfocus=()=>{
+   cueTip.textContent=label;cueTip.hidden=false
+   cueTip.style.left=Math.max(0,Math.min(node.getBoundingClientRect().left,innerWidth-cueTip.offsetWidth))+'px'
+  }
+  node.onpointerleave=node.onblur=()=>cueTip.hidden=true
+  node.onclick=()=>{
+   if(busy||recording||arming||saving||s.record||drag||!s.levels)return
+   preview=phase=null
+   selectBeat(cue.time)
+  }
+  group.append(node)
+ })
+ cueLane.replaceChildren(group)
+}
+function followCue(beat,locked){
+ if(locked!==lockedCues){
+  lockedCues=locked
+  for(const node of cueLane.children)node.disabled=locked
+ }
+ const i=cueData.findLastIndex(c=>c.time<=beat)
+ const node=cueLane.children[i]||null
+ if(node===activeCue)return
+ activeCue?.removeAttribute('aria-current')
+ activeCue=node
+ node?.setAttribute('aria-current','true')
+ currentCue.textContent=node?.getAttribute('aria-label')||''
+}
+const ruler=$('#ruler'),counter=$('#counter')
+let rulerKey=''
+function showPosition(beat,end){
+ displayLoop(beat,play.disabled||saving||drag)
+ followCue(beat,play.disabled||saving||drag)
+ const numerator=s.numerator||4,denominator=s.denominator||4
+ const beatUnit=4/denominator,measure=numerator*beatUnit
+ const bars=end/measure,step=bars>64?8:bars>24?4:1
+ const position=Math.floor(beat/measure)
+ const within=beat-position*measure
+ const text=[position+1,Math.floor(within/beatUnit)+1,Math.floor((within%beatUnit)*4)+1].join(' . ')
+ if(counter.textContent!==text)counter.textContent=text
+ const key=[end,measure,innerWidth].join('/')
+ if(key===rulerKey||!(bars>0))return
+ rulerKey=key
+ const marks=document.createDocumentFragment()
+ const stride=Math.max(1,Math.ceil(bars/step/512))
+ const skip=Math.max(1,Math.ceil(39*bars/(step*stride*Math.max(240,innerWidth-32))))
+ for(let n=0;n*step*stride<bars;n++){
+  const tick=document.createElement('span'),offset=n*step*stride
+  tick.style.left=offset/bars*100+'%'
+  if(n%skip===0)tick.textContent=offset+1
+  marks.append(tick)
+ }
+ ruler.replaceChildren(marks)
+}
 async function send(op,beat){
  busy=true
  stopping=op==='pause'
- try{let r=await fetch('/transport',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,beat})});if(!r.ok)throw Error();updateTransport(await r.json())}catch{error=performance.now()+2000}
+ if(op==='seek'||op==='loop_jump'){
+  preview=phase=null
+  seekTarget=beat;seekDeadline=performance.now()+650
+ }else seekTarget=null
+ try{let r=await fetch('/transport',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,beat})});if(!r.ok)throw Error();updateTransport(await r.json())}catch{seekTarget=null;error=performance.now()+2000}
  stopping=false
  busy=drag=false
 }
@@ -197,7 +326,12 @@ bar.onpointermove=e=>{
  }
 }
 bar.onpointerleave=bar.onpointerdown=()=>preview=null
-bar.oninput=()=>drag=true;bar.onchange=()=>send('seek',+bar.value);bar.onpointercancel=()=>drag=false
+bar.oninput=()=>drag=true;bar.onchange=()=>selectBeat(+bar.value);bar.onpointercancel=()=>drag=false
+rewind.onclick=()=>{
+ if(busy||arming||recording||saving||s.record||drag)return
+ preview=phase=null
+ send('seek',s.loop?s.start:0)
+}
 play.onclick=()=>send(s.playing?'pause':'play')
 const output=location.hash==='#output'
 function clean(on){document.body.classList.toggle('hide',on)}

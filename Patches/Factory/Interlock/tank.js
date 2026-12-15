@@ -28,19 +28,8 @@ function tankRenderer(){
  }
  const colours=inkPalette.flatMap(hex=>hex.slice(1).match(/../g).map(v=>parseInt(v,16)/255))
  const sites=new Float32Array(24),pulses=new Float32Array(12)
- // Repeating 3D samples keep the fine structure stable while the gas drifts.
- const volume=G.createTexture(),voxels=new Uint8Array(64**3*4)
- let seed=13591
- for(let i=0;i<voxels.length;i++){
-  seed=(Math.imul(1664525,seed)+1013904223)>>>0
-  voxels[i]=seed>>>24
- }
- G.activeTexture(G.TEXTURE3);G.bindTexture(G.TEXTURE_3D,volume)
- G.texImage3D(G.TEXTURE_3D,0,G.RGBA8,64,64,64,0,G.RGBA,G.UNSIGNED_BYTE,voxels)
- G.texParameteri(G.TEXTURE_3D,G.TEXTURE_MIN_FILTER,G.LINEAR)
- G.texParameteri(G.TEXTURE_3D,G.TEXTURE_MAG_FILTER,G.LINEAR)
  let time=0,step=0
- function pass(code,dual=false,helpers=''){
+ function pass(code,dual=false){
   const program=G.createProgram()
   function attach(type,src){
    const shader=G.createShader(type)
@@ -55,7 +44,7 @@ function tankRenderer(){
    in vec2 uv;layout(location=0) out vec4 result;
    ${dual?'layout(location=1) out vec4 other;':''}
    uniform highp sampler2D A,B,C;
-   uniform float flash[6],brightness[6];
+   uniform float flash[6],brightness[6],bloom[6];
    uniform vec4 site[6];uniform vec2 pulse[6];uniform vec3 colour[6];
    uniform float t,dt,scale;uniform vec2 size,origin;
    const vec2 span=vec2(2.24,1.12),X=vec2(1./448.,0.),Y=vec2(0.,1./224.);
@@ -69,17 +58,15 @@ function tankRenderer(){
     vec2 halfStep=uv-.5*dt*texture(A,uv).xy/span;
     return uv-dt*texture(A,halfStep).xy/span;
    }
-   ${helpers}
    void main(){${code}}`)
   G.linkProgram(program)
   if(!G.getProgramParameter(program,G.LINK_STATUS))throw Error(G.getProgramInfoLog(program))
   const loc=name=>G.getUniformLocation(program,name)
   G.useProgram(program);G.uniform1i(loc('A'),0);G.uniform1i(loc('B'),1)
   G.uniform3fv(loc('colour[0]'),colours)
-  const light=loc('flash[0]'),gain=loc('brightness[0]')
+  const opening=loc('bloom[0]'),light=loc('flash[0]'),gain=loc('brightness[0]')
   if(dual)G.uniform1i(loc('C'),2)
-  if(helpers)G.uniform1i(loc('gas'),3)
-  const u=['site[0]','pulse[0]','t','dt','size','origin','scale','turn'].map(loc)
+  const u=['site[0]','pulse[0]','t','dt','size','origin','scale' ].map(loc)
   return (out,a,b,origin,scale)=>{
    G.useProgram(program)
    G.bindFramebuffer(fb,out?.f??null)
@@ -87,6 +74,7 @@ function tankRenderer(){
    G.activeTexture(G.TEXTURE0);G.bindTexture(tex,a.image)
    G.activeTexture(G.TEXTURE1);G.bindTexture(tex,b?.image??null)
    if(dual){G.activeTexture(G.TEXTURE2);G.bindTexture(tex,b.other.image)}
+   if(opening)G.uniform1fv(opening,unfold)
    if(light)G.uniform1fv(light,flashes)
    if(gain)G.uniform1fv(gain,brightness)
    if(u[0])G.uniform4fv(u[0],sites)
@@ -94,7 +82,6 @@ function tankRenderer(){
    if(u[2])G.uniform1f(u[2],time)
    if(u[3])G.uniform1f(u[3],step)
    if(origin){G.uniform2f(u[4],w,h);G.uniform2fv(u[5],origin);G.uniform1f(u[6],scale)}
-   if(u[7])G.uniform2f(u[7],Math.cos(cloudAngle),Math.sin(cloudAngle))
    G.drawArrays(G.TRIANGLES,0,3)
   }
  }
@@ -103,11 +90,17 @@ function tankRenderer(){
   vec2 v=texture(A,backtrace()).xy*exp(-1.04*dt);
   vec2 pos=(uv-.5)*span;
   for(int i=0;i<6;i++){
+   if(bloom[i]<=0.)continue;
    vec2 dir=axis(i),side=vec2(-dir.y,dir.x);
    vec2 r=pos-site[i].xy;
    float a=dot(r,dir),b=dot(r,side),power=site[i].z;
    float hit=pulse[i].y;
+   float sprout=1.-bloom[i];
    float force=.22+3.3*power+5.9*hit;
+   // A pinched stream rolls back on itself as the outlet opens.
+   float curl=sin(38.*a+float(i)+t)*.014;
+   float stem=exp(-55.*a*a-1900.*(b-curl)*(b-curl));
+   v+=dt*sprout*(.68+power*2.)*stem*(dir+side*.55*sin(29.*a+t));
    float width=(.041+.034*power)*(i==0?1.28:i==1?.68:i==5?1.38:1.);
    float jet=exp(-a*a*55.-b*b/(width*width));
    v+=dt*force*jet*(dir+side*.4*sin(43.*a+3.*t+float(i)))*(i==2?.25:1.);
@@ -159,16 +152,23 @@ function tankRenderer(){
   for(int i=0;i<6;i++){
    vec2 dir=axis(i),r=pos-site[i].xy;
    float energy=site[i].z;
-   float radius=(i<2?.18:i==2?.165:.144)*pulse[i].x;
+   if(bloom[i]<=0.)continue;
+   float radius=mix(.16,1.,bloom[i])*(i<2?.18:i==2?.165:.144)*pulse[i].x;
    if(dot(r,r)>radius*radius*4.)continue;
    vec2 z=vec2(dot(r,dir),dot(r,vec2(-dir.y,dir.x)))/radius;
    float id=float(i);
+   // Split the feed into fine strands before it widens into the usual lobe.
+   float bud=1.-bloom[i];
+   z.x*=1.-.56*bud;
+   z.y+=bud*(.30*sin(z.x*4.+t*2.+id)+.13*sin(9.*z.x-t));
+   z.y*=1.+1.4*bud;
    z.y+=.14*sin(3.*z.x+t+id)+.06*sin(7.*z.x-t);
    // Let the current stretch a soft, off-centre deposit into filaments.
    vec2 lobe=z-vec2(.17*sin(t+id),.19*cos(.73*t+id));
    float wash=exp(-dot(lobe,lobe)*6.);
    float core=dot(z*vec2(.81,1.15),z*vec2(.81,1.15));
    float rate=exp(-5.8*core)*(.45+site[i].w*1.55+2.1*pulse[i].y);
+   rate*=1.+bud*(.35+.35*sin(13.*z.y+3.*z.x+t));
    if(i==2)rate*=1.+2.3*pulse[i].y;
    float concentration=(.41+.58*site[i].w+.21*energy)*(.91+.15*wash);
    float amount=concentration*rate;
@@ -179,70 +179,16 @@ function tankRenderer(){
   result=mix(ink,feed/max(.00001,total),blend);
   other=vec4(mix(ink2,feed2/max(.00001,total),blend),0.);
  `,true)
- const cloudFunctions=`
-  uniform highp sampler3D gas;
-  uniform vec2 turn;
-  vec4 eddies(vec3 p){
-   return textureLod(gas,p,0.)-.5;
-  }
- `
- const cloud=`
-  // Integrate translucent pigment front to back instead of intersecting a shell.
-  vec3 light=vec3(0.);
-  float through=1.;
-  float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-  vec3 current=vec3(.018*sin(.72*t),.012*cos(.9*t),.016*t);
-  vec3 energyA=vec3(brightness[0],brightness[1],brightness[2]*(.26+.74*beat));
-  vec3 energyB=vec3(brightness[3],brightness[4],brightness[5]);
-  vec3 hitsA=vec3(flash[0],flash[1],flash[2]);
-  vec3 hitsB=vec3(flash[3],flash[4],flash[5]);
-  vec2 drift=vec2(.18*sin(.85*t),.14*cos(.69*t))+.29*vec2(turn.y,turn.x);
-  float extent=dot(world*vec2(.99,1.69),world*vec2(.99,1.69));
-  for(int j=0;j<26;j++){
-   float z=.39-(float(j)+jitter)*.03;
-   vec3 q=vec3(world+drift*z,z);
-   vec4 broad=eddies(q*.081+current);
-   vec3 folded=q+.115*broad.xyz;
-   vec4 billow=eddies(folded*.192-current*.62);
-   vec4 thread=eddies((folded+.047*billow.xyz)*.46+current);
-   float structure=broad.w+.53*billow.y+.26*thread.z+.12*eddies(folded*1.17).x;
-   float envelope=1.-extent-5.8*z*z+.57*structure;
-   if(envelope<.05)continue;
-   vec2 coord=(folded.xy+.052*billow.xz+.016*thread.xy)/span+.5;
-   vec3 a=textureLod(A,coord,0.).rgb*energyA;
-   vec3 b=textureLod(B,coord,0.).rgb*energyB;
-   float density=dot(a+b,vec3(1.));
-   if(density<.003)continue;
-   vec3 tint=(a.r*colour[0]+a.g*colour[1]+a.b*colour[2]
-             +b.r*colour[3]+b.g*colour[4]+b.b*colour[5])/density;
-   float spark=(dot(a,hitsA)+dot(b,hitsB))/density;
-   float mist=smoothstep(.05,.69,envelope)*smoothstep(-.24,.35,structure+.16*density);
-   float alpha=1.-exp(-.29*density*mist);
-   float shade=clamp(.54+z+.92*structure+.26*billow.z,.15,1.25);
-   vec3 lit=mix(tint*tint,tint,.76)*shade;
-   lit=mix(lit,mix(sqrt(tint),vec3(1.),.71),.46*smoothstep(.51,1.25,density)*shade);
-   lit=mix(lit,mix(tint,vec3(1.),.23)*1.24,.78*spark);
-   light+=through*alpha*lit;
-   through*=1.-alpha;
-   if(through<.012)break;
-  }
-  result=vec4(clamp(light*1.34+(jitter-.5)/255.,0.,1.),1.);
- `
- const makeDisplay=solid=>pass(`
+ const display=pass(`
   vec2 pos=(vec2(gl_FragCoord.x,size.y-gl_FragCoord.y)-.5*size)/scale;
   if(size.y>size.x)pos=vec2(pos.y,-pos.x);
   // A short elastic displacement keeps the downbeat visible even at slow flow speeds.
-  // Inverse camera roll about the current shot's centre.
-  ${solid?`
-   pos=mat2(turn.x,-turn.y,turn.y,turn.x)*pos;
-  `:''}
   vec2 world=pos+origin;
   vec2 r=world-site[2].xy;
   float beat=site[2].w*brightness[2];
   float contraction=clamp(site[2].z-site[2].w,0.,.5);
   float squeeze=(.24+.38*contraction)*brightness[2]-.72*beat;
   world+=r*squeeze*exp(-dot(r,r)*16.);
-  ${solid?cloud:`
   vec2 p=world/span+.5;
   vec4 v=texture(A,p);
   vec3 first=v.rgb,second=texture(B,p).rgb;
@@ -267,12 +213,8 @@ function tankRenderer(){
   // Subtle dithering before 8-bit output, masked off in pure black.
   float dither=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;
   result=vec4((image*min(1.,lit/density)+dither/255.)*smoothstep(.02,.245,depth),1.);
-  `}
- `,false,solid?cloudFunctions:'')
- const display=makeDisplay(false)
- let solidDisplay
- try{solidDisplay=makeDisplay(true)}catch(error){console.error(error)}
- let lastBeat=null,wasRunning=false
+ `)
+ let lastBeat=null
  function simulate(dt){
   step=dt
   drive(vel[1],vel[0]);divergence(div,vel[1])
@@ -288,9 +230,15 @@ function tankRenderer(){
   })
   const previousTime=time
   time=p
-  if(lastBeat===null||Math.abs(beat-lastBeat)>1.1||(!run&&(wasRunning||beat!==lastBeat))){
+  const jump=lastBeat!==null&&Math.abs(beat-lastBeat)>1.1
+  // Only a fresh start or a rewind into the opening needs clean water.
+  if(lastBeat===null||(beat<lastBeat-.08&&beat<=.25)){
    for(const buffer of [vel[0],dye[0].flow,pr[0]]){G.bindFramebuffer(fb,buffer.f);G.clear(G.COLOR_BUFFER_BIT)}
-   for(let j=0;j<12;j++)simulate(.046)
+   if(unfold.some(x=>x>0))for(let j=0;j<12;j++)simulate(.046)
+  }else if(jump||(!run&&beat!==lastBeat)){
+   // Keep the previous dye and velocity. Seed the new positions without
+   // interpolating the jets across every skipped bar.
+   for(let j=0;j<(jump?3:1);j++)simulate(.032)
   }else if(run){
    // Keep fast flow from pulling a whole frame of pigment in one long step.
    const n=Math.max(1,Math.ceil(dt/.022))
@@ -299,9 +247,8 @@ function tankRenderer(){
     simulate(dt/n)
    }
   }
-  lastBeat=beat;wasRunning=run
-  const render=(renderSettings?.objectMode??objectMode)&&solidDisplay?solidDisplay:display
-  render(null,dye[0],dye[0].other,origin,scale)
+  lastBeat=beat
+  display(null,dye[0],dye[0].other,origin,scale)
   g.save();g.resetTransform();g.globalCompositeOperation='source-over';g.drawImage(surface,0,0);g.restore()
  }
  // Snapshot the field at record-in so offline rendering starts from the same water.
@@ -313,12 +260,11 @@ function tankRenderer(){
  draw.snapshot=()=>{
   saved??=[target(224),target(224,G.R16F),target(640,G.RGBA16F),target(640,G.RGBA16F)]
   ;[vel[0],pr[0],dye[0],dye[0].other].forEach((src,j)=>copy(src,saved[j]))
-  return {lastBeat,wasRunning,time}
+  return {lastBeat,time}
  }
  draw.restore=state=>{
   ;[vel[0],pr[0],dye[0],dye[0].other].forEach((dst,j)=>copy(saved[j],dst))
-  lastBeat=state.lastBeat;wasRunning=state.wasRunning;time=state.time
+  lastBeat=state.lastBeat;time=state.time
  }
- draw.supports3D=!!solidDisplay
  return draw
 }

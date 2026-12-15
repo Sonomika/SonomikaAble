@@ -49,8 +49,9 @@ def default_reader(call,transport_state):
 def transport_state(song,tracks,order):
     return dict(channels=[i+1 for i in order],names=[t['track'] for t in tracks],
         levels=[max(t['left'] or 0,t['right'] or 0) for t in tracks],
+        numerator=song.get('signature_numerator',4),denominator=song.get('signature_denominator',4),
         beat=song['current_song_time'],tempo=song['tempo'],playing=song['is_playing'],
-        loop=song['loop'],start=song['loop_start'],length=song['loop_length'],
+        songLength=song['song_length'],loop=song['loop'],start=song['loop_start'],length=song['loop_length'],
         end=song['loop_start']+song['loop_length'] if song['loop'] else song['song_length'],
         record=song['record_mode'],stamp=time.monotonic())
 
@@ -83,6 +84,23 @@ def read():
     if updated is not None:
         state=updated
 
+# Use a slower cadence than meters, with the same locked Live connection.
+locator_cache=[]
+next_locator_read=0
+def poll_locators():
+    global locator_cache,next_locator_read
+    now=time.monotonic()
+    if now<next_locator_read:return
+    try:
+        rows=call('get_locators')['locators']
+        locator_cache=sorted((dict(time=float(row['time']),name=str(row['name']))
+                              for row in rows),key=lambda row:row['time'])
+        next_locator_read=now+1
+    except (KeyError,ValueError,TypeError):
+        # Older control surfaces may only expose transport and meters.
+        locator_cache=[]
+        next_locator_read=now+8
+
 def poll():
     global state,conn
     while True:
@@ -90,7 +108,9 @@ def poll():
             if conn:conn.close();conn=None
             time.sleep(.25);continue
         try:
-            with mutex:read()
+            with mutex:
+                poll_locators()
+                read()
             time.sleep(.044 if state.get('playing') else .21)
         except Exception:
             if conn:conn.close()
@@ -149,10 +169,35 @@ def capture_request(handle,op,key,body,request_id):
             if len(responses)>16:responses.popitem(last=False)
         return result
 
+def marker_loop(op,beat):
+    if op=='loop_off':
+        call('set_loop',start=state['start'],length=state['length'],enabled=False)
+        return
+    # Re-read the boundaries so a moved/deleted locator cannot loop the wrong phrase.
+    times=sorted(set(float(c['time']) for c in call('get_locators')['locators']))
+    target=beat
+    if op=='loop_jump':
+        beat=max(t for t in times if t<=target)
+    if beat not in times or beat==times[-1] or beat<0:raise ValueError('No marker pair')
+    end=times[times.index(beat)+1]
+    if not beat<end<=state['songLength']:raise ValueError('Invalid marker range')
+    # The Live script writes start before length. Shorten at the old position
+    # before moving a wide brace past the end of the arrangement.
+    short=beat+state['length']>state['songLength']
+    if short:
+        call('set_loop',start=state['start'],length=min(state['length'],end-beat),enabled=state['loop'])
+    try:
+        call('set_loop',start=beat,length=end-beat,enabled=True)
+    except Exception:
+        if short:call('set_loop',start=state['start'],length=state['length'],enabled=state['loop'])
+        raise
+    if op=='loop_jump' or not beat<=state['beat']<end:
+        call('set_current_song_time',time=target)
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def send(self,value=None,json_data=False):
-        data=value if value else json.dumps(dict(state,activePatch=active_key(),age=time.monotonic()-state.get('stamp',time.monotonic()))).encode()
+        data=value if value else json.dumps(dict(state,locators=locator_cache if state else [],activePatch=active_key(),age=time.monotonic()-state.get('stamp',time.monotonic()))).encode()
         self.send_response(200)
         self.send_header('Content-Type','text/html; charset=utf-8' if value and not json_data else 'application/json')
         self.send_header('Cache-Control','no-store')
@@ -225,7 +270,10 @@ class Handler(BaseHTTPRequestHandler):
             with mutex:
                 read()
                 if state.get('record',True):return self.send_error(409)
-                if d['op']=='seek' and 0<=d['beat']<=state['end']:call('set_current_song_time',time=d['beat'])
+                if d['op'] in ('loop_on','loop_jump','loop_off'):
+                    if getattr(sys.modules.get('recorder'),'active',None) is not None:return self.send_error(409)
+                    marker_loop(d['op'],d.get('beat'))
+                elif d['op']=='seek' and 0<=d['beat']<=state['songLength']:call('set_current_song_time',time=d['beat'])
                 elif d['op']=='play' and not state['playing']:
                     pos=state['beat']
                     call('start_playback')
